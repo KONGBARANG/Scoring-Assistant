@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, forwardRef, useImperativeHandle } from 'react';
 import axios from 'axios';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useScan } from '../../context/ScanContext';
 import { 
@@ -17,6 +18,9 @@ interface VerificationSectionProps {
   selectedAssessmentId?: string;
   selectedAssessmentName?: string;
 }
+
+const getPaperAssessment = (paper: any) => paper?.Assessment || paper?.ScanBatch?.Assessment;
+const normalizeClassName = (value?: string) => (value || '').trim().toLowerCase().replace(/[\s_-]/g, '');
 
 export const VerificationSection = forwardRef<VerificationSectionRef, VerificationSectionProps>(({
   selectedAssessmentId,
@@ -73,6 +77,7 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
   });
 
   const { token } = useAuth();
+  const navigate = useNavigate();
 
   // Local state for editing the active result
   const [editScore, setEditScore] = useState<string>('');
@@ -125,15 +130,16 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
   }, [token, refreshVerificationTrigger]);
 
   const availableClasses = useMemo(() => {
-    const fromScans = pendingResults.map((r: any) => r.ScannedPaper?.ScanBatch?.Assessment?.class_name).filter(Boolean);
+    const fromScans = pendingResults.map((r: any) => getPaperAssessment(r.ScannedPaper)?.class_name).filter(Boolean);
     return Array.from(new Set([...classList, ...fromScans]));
   }, [pendingResults, classList]);
 
   // Filtered results based on Class and Exam Type (Midterm / Final)
   const displayedResults = useMemo(() => {
     return pendingResults.filter((r: any) => {
-      const pClass = r.ScannedPaper?.ScanBatch?.Assessment?.class_name;
-      const pName = r.ScannedPaper?.ScanBatch?.Assessment?.name || '';
+      const assessment = getPaperAssessment(r.ScannedPaper);
+      const pClass = assessment?.class_name;
+      const pName = assessment?.name || '';
       if (activeClassFilter !== 'ALL' && pClass !== activeClassFilter) {
         return false;
       }
@@ -194,28 +200,79 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
   };
 
   const handleApproveAllConfident = async () => {
-    // Collect all items in displayedResults that have student_code or matched student and confidence >= 0.75 without duplicate/exceeds warnings
-    const readyItems = displayedResults.filter((r: any) => {
-      const hasStudent = r.ScannedPaper?.Student || (r.detected_student_code && r.detected_student_code !== 'UNKNOWN');
-      const noSevereWarning = !r.warnings?.includes('EXCEEDS_MAX_SCORE') && !r.warnings?.includes('DUPLICATE_PAPER');
-      return hasStudent && r.detected_score != null && noSevereWarning;
+    const getApprovalIssues = (result: any) => {
+      const studentCode = result.detected_student_code?.trim();
+      const hasStudent = Boolean(
+        result.ScannedPaper?.Student?.id ||
+        (studentCode && studentCode.toUpperCase() !== 'UNKNOWN')
+      );
+      const assessment = getPaperAssessment(result.ScannedPaper);
+      const score = result.detected_score;
+      const hasScore = typeof score === 'number' && Number.isFinite(score);
+      const exceedsMaximum = result.warnings?.includes('EXCEEDS_MAX_SCORE')
+        || (hasScore && typeof assessment?.max_score === 'number' && score > assessment.max_score);
+
+      return {
+        missingStudent: !hasStudent,
+        missingScore: !hasScore,
+        exceedsMaximum
+      };
+    };
+
+    const readyItems = displayedResults.filter((result: any) => {
+      const issues = getApprovalIssues(result);
+      return !issues.missingStudent && !issues.missingScore && !issues.exceedsMaximum;
     });
 
     if (readyItems.length === 0) {
-      showAlert("No Ready Papers", "There are no confident papers ready for auto-approval. Please review items manually.", "error");
+      const skipped = displayedResults.reduce((counts, result: any) => {
+        const issues = getApprovalIssues(result);
+        if (issues.missingStudent) counts.missingStudent += 1;
+        if (issues.missingScore) counts.missingScore += 1;
+        if (issues.exceedsMaximum) counts.exceedsMaximum += 1;
+        return counts;
+      }, { missingStudent: 0, missingScore: 0, exceedsMaximum: 0 });
+      const reasons = [
+        skipped.missingStudent > 0 && `${skipped.missingStudent} missing student`,
+        skipped.missingScore > 0 && `${skipped.missingScore} missing /100 score`,
+        skipped.exceedsMaximum > 0 && `${skipped.exceedsMaximum} above maximum`
+      ].filter(Boolean).join(', ');
+      showAlert("No Ready Papers", `Nothing was approved. ${reasons || 'Review the displayed papers manually.'}`, "error");
       return;
     }
 
     setIsApprovingAll(true);
     try {
-      const resultIds = readyItems.map((r: any) => r.id);
+      const resultIds = [...readyItems]
+        .sort((a: any, b: any) =>
+          new Date(a.ScannedPaper.created_at).getTime() - new Date(b.ScannedPaper.created_at).getTime()
+        )
+        .map((result: any) => result.id);
       const res = await axios.post(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/verification/approve-batch`, {
         resultIds
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      showAlert("Batch Approved!", `Successfully approved and synced ${res.data.approved} of ${readyItems.length} papers to Gradebook.`, "success");
+      if (res.data.approved === readyItems.length && res.data.failed === 0) {
+        navigate('/gradebook');
+        return;
+      }
+
+      const failures = Array.isArray(res.data.details)
+        ? res.data.details.filter((result: any) => !result.success)
+        : [];
+      const failureReasons = failures
+        .slice(0, 3)
+        .map((result: any) => result.error)
+        .filter(Boolean)
+        .join('; ');
+      showAlert(
+        res.data.approved > 0 ? "Batch Approval Incomplete" : "Batch Approval Failed",
+        `Approved ${res.data.approved} of ${readyItems.length} papers.`
+          + (failureReasons ? ` Failed: ${failureReasons}` : ''),
+        "error"
+      );
       await fetchPending();
     } catch (e: any) {
       showAlert("Batch Approval Failed", e.response?.data?.message || 'Failed to approve batch.', "error");
@@ -513,8 +570,9 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
           {displayedResults.map((result: any, index: number) => {
             const isActive = index === activeVerificationIndex;
             const hasWarnings = result.warnings && result.warnings.length > 0;
-            const assessmentName = result.ScannedPaper?.ScanBatch?.Assessment?.name;
-            const assessmentClass = result.ScannedPaper?.ScanBatch?.Assessment?.class_name;
+            const assessment = getPaperAssessment(result.ScannedPaper);
+            const assessmentName = assessment?.name;
+            const assessmentClass = assessment?.class_name;
             const imageUrl = `${import.meta.env.VITE_API_URL || 'http://localhost:3001'}${result.ScannedPaper?.file_url || ''}`;
 
             return (
@@ -707,6 +765,12 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
                           </div>
                         )}
                       </div>
+                      {(result.detected_student_name || result.detected_gender) && (
+                        <div className="mb-4 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+                          OCR identity: {result.detected_student_name || 'Name not detected'}
+                          {result.detected_gender ? ` · Gender: ${result.detected_gender}` : ''}
+                        </div>
+                      )}
 
                       {/* Input fields */}
                       <div className="space-y-3 mb-4">
@@ -741,15 +805,14 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
                               </button>
                             )}
                           </div>
-
                           {/* Autocomplete Dropdown */}
                           {showStudentDropdown && allStudents.length > 0 && (
                             <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 max-h-48 overflow-y-auto animate-fade-in divide-y divide-slate-100">
                               {allStudents
                                 .filter(s => {
                                   // Prioritize current assessment class if not filtered out
-                                  const targetClass = result.ScannedPaper?.ScanBatch?.Assessment?.class_name;
-                                  if (!editCode.trim() && targetClass && s.class_name !== targetClass) {
+                                  const targetClass = getPaperAssessment(result.ScannedPaper)?.class_name;
+                                  if (!editCode.trim() && targetClass && normalizeClassName(s.class_name) !== normalizeClassName(targetClass)) {
                                     return false;
                                   }
                                   if (!editCode.trim()) return true;
@@ -758,10 +821,12 @@ export const VerificationSection = forwardRef<VerificationSectionRef, Verificati
                                   return text.includes(q);
                                 })
                                 .sort((a, b) => {
-                                  const targetClass = result.ScannedPaper?.ScanBatch?.Assessment?.class_name;
+                                  const targetClass = getPaperAssessment(result.ScannedPaper)?.class_name;
                                   if (targetClass) {
-                                    if (a.class_name === targetClass && b.class_name !== targetClass) return -1;
-                                    if (b.class_name === targetClass && a.class_name !== targetClass) return 1;
+                                    const aMatchesClass = normalizeClassName(a.class_name) === normalizeClassName(targetClass);
+                                    const bMatchesClass = normalizeClassName(b.class_name) === normalizeClassName(targetClass);
+                                    if (aMatchesClass && !bMatchesClass) return -1;
+                                    if (bMatchesClass && !aMatchesClass) return 1;
                                   }
                                   return (a.name || '').localeCompare(b.name || '');
                                 })

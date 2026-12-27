@@ -313,7 +313,7 @@ export const ScanProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           if (response.data.status === 'COMPLETED') {
             setUploadSuccessMsg(
-              `ដំណើរការ OCR ជោគជ័យ! សន្លឹកកិច្ចការ ${response.data.processed_files} សន្លឹកត្រូវបានទាញយកពិន្ទុរួចរាល់។ អ្នកអាចពិនិត្យផ្ទៀងផ្ទាត់នៅខាងក្រោម!`
+              `ដំណើរការ OCR ជោគជ័យ! សន្លឹកកិច្ចការ ${response.data.processed_files} សន្លឹកត្រូវបានទាញយកពិន្ទុរួចរាល់។ ប្រព័ន្ធបែងចែកថ្នាក់តាម Student ID ហើយសន្លឹកដែលឈ្មោះ/ភេទមិនត្រូវគ្នា ឬមិនប្រាកដ នឹងនៅក្នុង Verification ដើម្បីពិនិត្យ។`
             );
             triggerVerificationRefresh();
           }

@@ -10,6 +10,7 @@ const idCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'b
 
 export const StudentList = () => {
   const [students, setStudents] = useState<any[]>([]);
+  const [savedClasses, setSavedClasses] = useState<string[]>([]);
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('');
 
@@ -18,9 +19,12 @@ export const StudentList = () => {
   const [selectedClass, setSelectedClass] = useState<string | null>(null);
 
   const [showModal, setShowModal] = useState(false);
+  const [showClassModal, setShowClassModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [newClassName, setNewClassName] = useState('');
+  const [isCreatingClass, setIsCreatingClass] = useState(false);
 
   // Class Management State
   const [editingClass, setEditingClass] = useState<{ oldName: string; newName: string } | null>(null);
@@ -49,8 +53,22 @@ export const StudentList = () => {
     }
   };
 
+  const fetchClasses = async () => {
+    try {
+      const res = await axios.get(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/students/classes`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setSavedClasses(Array.isArray(res.data) ? res.data : []);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
   useEffect(() => {
-    if (token) fetchStudents();
+    if (token) {
+      fetchStudents();
+      fetchClasses();
+    }
   }, [token]);
 
   const formatGender = (gender?: string | null) => {
@@ -93,7 +111,6 @@ export const StudentList = () => {
         student_code: form.student_code.trim(),
         name: (form.name_latin || form.name || form.khmer_name).trim(),
         khmer_name: form.khmer_name.trim() || null,
-        name_latin: form.name_latin.trim() || null,
         class_name: form.class_name.trim(),
         gender: form.gender || null
       };
@@ -114,6 +131,28 @@ export const StudentList = () => {
       fetchStudents();
     } catch (e: any) {
       alert('Error saving student: ' + (e.response?.data?.message || e.message));
+    }
+  };
+
+  const handleCreateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newClassName.trim();
+    if (!name) return;
+
+    setIsCreatingClass(true);
+    try {
+      await axios.post(
+        `${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/students/classes`,
+        { name },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      await fetchClasses();
+      setNewClassName('');
+      setShowClassModal(false);
+    } catch (e: any) {
+      alert('Error creating class: ' + (e.response?.data?.message || e.message));
+    } finally {
+      setIsCreatingClass(false);
     }
   };
 
@@ -159,6 +198,7 @@ export const StudentList = () => {
       }
       setEditingClass(null);
       fetchStudents();
+      fetchClasses();
     } catch (e: any) {
       alert('Error renaming class: ' + (e.response?.data?.message || e.message));
     } finally {
@@ -179,6 +219,7 @@ export const StudentList = () => {
       }
       setDeleteClassTarget(null);
       fetchStudents();
+      fetchClasses();
     } catch (e: any) {
       alert('Error deleting class: ' + (e.response?.data?.message || e.message));
     }
@@ -186,9 +227,12 @@ export const StudentList = () => {
 
   // Extract unique classes for the filter dropdown
   const uniqueClasses = useMemo(() => {
-    const classes = new Set(students.map(s => s.class_name).filter(Boolean));
+    const classes = new Set([
+      ...students.map(s => String(s.class_name || '').trim()),
+      ...savedClasses.map(name => name.trim())
+    ].filter(Boolean));
     return Array.from(classes).sort();
-  }, [students]);
+  }, [students, savedClasses]);
 
   const classStats = useMemo(() => {
     const stats: Record<string, { total: number, male: number, female: number }> = {};
@@ -291,6 +335,14 @@ export const StudentList = () => {
               <span>Import / Sync</span>
             </button>
             <button
+              onClick={() => { setNewClassName(''); setShowClassModal(true); }}
+              className="student-toolbar-action flex items-center space-x-2 text-indigo-700 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 px-5 py-2.5 rounded-xl font-bold transition-colors shadow-sm cursor-pointer"
+              title="Add a class"
+            >
+              <Plus className="w-5 h-5" />
+              <span>Add Class</span>
+            </button>
+            <button
               onClick={() => {
                 setEditingId(null);
                 setForm({
@@ -341,12 +393,12 @@ export const StudentList = () => {
                 </button>
                 {selectedClass && (
                   <div className="flex items-center space-x-2 pl-2 border-l border-slate-200">
-                    <span className="font-extrabold text-slate-800 px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-sm border border-indigo-100">
+                    <span className="student-class-badge font-extrabold px-3 py-1.5 bg-indigo-50 text-indigo-700 rounded-xl text-sm border border-indigo-100 transition-colors">
                       ថ្នាក់: {selectedClass}
                     </span>
                     <button
                       onClick={() => setEditingClass({ oldName: selectedClass, newName: selectedClass })}
-                      className="flex items-center space-x-1.5 text-xs font-bold text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3 py-2 rounded-xl transition-all shadow-sm cursor-pointer"
+                      className="student-toolbar-action flex items-center space-x-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 px-3 py-2 rounded-xl transition-all shadow-sm cursor-pointer"
                       title="Rename this class"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
@@ -354,7 +406,7 @@ export const StudentList = () => {
                     </button>
                     <button
                       onClick={() => setDeleteClassTarget(selectedClass)}
-                      className="flex items-center space-x-1.5 text-xs font-bold text-red-700 hover:text-red-800 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-xl transition-all shadow-sm cursor-pointer"
+                      className="student-toolbar-action flex items-center space-x-1.5 text-xs font-bold text-indigo-700 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 px-3 py-2 rounded-xl transition-all shadow-sm cursor-pointer"
                       title="Delete this class"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -613,6 +665,54 @@ export const StudentList = () => {
         </div>
       )}
 
+      {showClassModal && createPortal(
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[100] animate-fade-in p-4">
+          <div className="bg-white rounded-3xl shadow-2xl p-8 max-w-md w-full animate-slide-up">
+            <div className="flex items-center mb-6">
+              <div className="w-10 h-10 bg-indigo-100 rounded-xl flex items-center justify-center mr-4">
+                <Users className="w-5 h-5 text-indigo-600" />
+              </div>
+              <div>
+                <h2 className="text-2xl font-black text-slate-800">បន្ថែមថ្នាក់ថ្មី</h2>
+                <p className="text-xs text-slate-500 font-medium">Add a class to the roster</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreateClass}>
+              <label className="block text-sm font-black text-slate-700 mb-1 tracking-wide">
+                ឈ្មោះថ្នាក់ (Class name)
+              </label>
+              <input
+                autoFocus
+                required
+                type="text"
+                value={newClassName}
+                onChange={e => setNewClassName(e.target.value)}
+                placeholder="ឧ. pgA, pgB"
+                className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50 focus:bg-white font-bold text-slate-800 transition-all"
+              />
+              <div className="flex justify-end space-x-3 mt-6 pt-4 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowClassModal(false)}
+                  className="px-5 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition-all cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingClass || !newClassName.trim()}
+                  className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold transition-all shadow-lg shadow-indigo-600/30 cursor-pointer"
+                >
+                  {isCreatingClass ? 'Saving...' : 'Add Class'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* Add / Edit Student Modal */}
       {showModal && createPortal(
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[100] animate-fade-in p-4">
@@ -815,7 +915,7 @@ export const StudentList = () => {
       <StudentImportModal
         isOpen={showImportModal}
         onClose={() => setShowImportModal(false)}
-        onSuccess={() => { fetchStudents(); setShowImportModal(false); }}
+        onSuccess={() => { fetchStudents(); fetchClasses(); setShowImportModal(false); }}
       />
     </div>
   );

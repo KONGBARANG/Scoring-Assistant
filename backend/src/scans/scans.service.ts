@@ -71,13 +71,7 @@ export class ScansService {
     });
   }
 
-  async quickMatchPreview(file: Express.Multer.File, assessmentId?: string) {
-    let assessmentClass: string | undefined;
-    if (assessmentId) {
-      const ass = await this.prisma.assessment.findUnique({ where: { id: assessmentId } });
-      assessmentClass = ass?.class_name;
-    }
-    const res = await this.ocrService.quickScanPreview(file.path, assessmentClass);
-    return res;
+  async quickMatchPreview(file: Express.Multer.File) {
+    return this.ocrService.quickScanPreview(file.path);
   }
 }

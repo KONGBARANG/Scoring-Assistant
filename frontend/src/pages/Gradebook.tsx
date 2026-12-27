@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { useSystemSettings } from '../context/SystemSettingsContext';
-import { Download, Users, Sparkles, Lock, Edit2, Check, X, Loader2 } from 'lucide-react';
+import { Download, Users, Sparkles, Lock, Edit2, Check, X, Loader2, Trash2 } from 'lucide-react';
 
 export const Gradebook = () => {
   const [grades, setGrades] = useState<any[]>([]);
@@ -12,6 +12,7 @@ export const Gradebook = () => {
   const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
   const [editScoreValue, setEditScoreValue] = useState<string>('');
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+  const [isDeletingGrade, setIsDeletingGrade] = useState<boolean>(false);
   const { token, user } = useAuth();
   const { settings } = useSystemSettings();
   const isExportAllowed = user?.role === 'ADMIN' || settings?.features?.allowExcelExport;
@@ -63,6 +64,23 @@ export const Gradebook = () => {
     }
   };
 
+  const handleDeleteGrade = async (gradeId: string) => {
+    if (!window.confirm('Are you sure you want to delete this grade? This action cannot be undone.')) return;
+
+    setIsDeletingGrade(true);
+    try {
+      await axios.delete(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/grades/${gradeId}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      handleCancelEdit();
+      await fetchGrades();
+    } catch (e: any) {
+      alert(e.response?.data?.message || 'Failed to delete grade');
+    } finally {
+      setIsDeletingGrade(false);
+    }
+  };
+
   useEffect(() => {
     if (token) fetchGrades();
   }, [token, selectedClass, selectedExamType]);
@@ -97,8 +115,18 @@ export const Gradebook = () => {
       document.body.appendChild(link);
       link.click();
       link.remove();
-    } catch (e) {
-      alert('Failed to export grades');
+    } catch (e: any) {
+      let message = e.response?.data?.message || e.message || 'Unknown error';
+      if (e.response?.data instanceof Blob) {
+        const responseText = await e.response.data.text();
+        try {
+          message = JSON.parse(responseText).message || responseText || message;
+        } catch {
+          message = responseText || message;
+        }
+      }
+      console.error('Failed to export grades', e);
+      alert(`Failed to export grades: ${message}`);
     }
   };
 
@@ -266,7 +294,7 @@ export const Gradebook = () => {
                       <div className="flex items-center justify-center gap-1">
                         <button
                           onClick={() => handleSaveEdit(grade.id)}
-                          disabled={isSavingEdit}
+                          disabled={isSavingEdit || isDeletingGrade}
                           className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-xs disabled:opacity-50"
                           title="Save changes"
                         >
@@ -274,11 +302,19 @@ export const Gradebook = () => {
                         </button>
                         <button
                           onClick={handleCancelEdit}
-                          disabled={isSavingEdit}
+                          disabled={isSavingEdit || isDeletingGrade}
                           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-all shadow-xs"
                           title="Cancel"
                         >
                           <X className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteGrade(grade.id)}
+                          disabled={isSavingEdit || isDeletingGrade}
+                          className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition-all shadow-xs disabled:opacity-50"
+                          title="Delete grade"
+                        >
+                          {isDeletingGrade ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                         </button>
                       </div>
                     ) : (

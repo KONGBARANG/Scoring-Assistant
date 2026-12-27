@@ -5,6 +5,7 @@ import * as fs from 'fs';
 export interface GeminiOcrResult {
   studentCode: string | null;
   studentName: string | null;
+  studentGender: string | null;
   topRightScore: { numerator: number; denominator: number } | null;
   totalMarksScore: { numerator: number; denominator: number } | null;
   confidence: number;
@@ -40,6 +41,7 @@ export class GeminiOcrService {
       return {
         studentCode: null,
         studentName: null,
+        studentGender: null,
         topRightScore: null,
         totalMarksScore: null,
         confidence: 0,
@@ -67,25 +69,32 @@ Extract the following key information with MAXIMUM ACCURACY:
 2. **studentName**:
    - The handwritten name on the "Name:" line (e.g. "SOURN VISAL" or Khmer name).
 
-3. **topRightScore**:
+3. **studentGender**:
+   - Read the marked or written gender only if a gender field is visible.
+   - Return a short value such as "M", "F", "Male", "Female", "ប្រុស", or "ស្រី"; otherwise null.
+
+4. **topRightScore**:
    - Handwritten score in RED INK at the TOP-RIGHT corner of the paper (outside the form box).
-   - Format is typically "numerator/denominator", like "29/100", "47/60", "2/60", "32/100".
+   - Only extract scores explicitly written out of 100, such as "70/100" or "29/100".
+   - Ignore scores with any other denominator, including "/60".
    - It may be rotated or angled.
    - Return object: {"numerator": <number>, "denominator": <number>} or null.
 
-4. **totalMarksScore**:
+5. **totalMarksScore**:
    - Look inside the printed form box at the field labeled "Total Marks:".
-   - Look for a handwritten score circled or written in red ink, like "41.4/60", "44/60", "19.2/60".
+   - Return the handwritten score and its denominator as shown, including scores out of 60 such as "50/60".
    - Return object: {"numerator": <number>, "denominator": <number>} or null.
 
+If both scores are present, keep them separate; the top-right score takes priority over the Total Marks score.
 Respond ONLY with valid JSON (no markdown formatting, no code block backticks):
 {
   "studentCode": "20240212",
   "studentName": "SOURN VISAL",
-  "topRightScore": {"numerator": 29, "denominator": 100},
-  "totalMarksScore": {"numerator": 41.4, "denominator": 60},
+  "studentGender": "M",
+  "topRightScore": {"numerator": 70, "denominator": 100},
+  "totalMarksScore": {"numerator": 40, "denominator": 60},
   "confidence": 0.98,
-  "notes": "detected score 41.4/60 and 29/100"
+  "notes": "top-right score takes priority when both scores are present"
 }`;
 
     const candidateModels = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
@@ -112,6 +121,7 @@ Respond ONLY with valid JSON (no markdown formatting, no code block backticks):
       return {
         studentCode: null,
         studentName: null,
+        studentGender: null,
         topRightScore: null,
         totalMarksScore: null,
         confidence: 0,
@@ -157,6 +167,7 @@ Respond ONLY with valid JSON (no markdown formatting, no code block backticks):
       return {
         studentCode: parsed.studentCode || parsed.identification_number || null,
         studentName: parsed.studentName || parsed.student_name || null,
+        studentGender: parsed.studentGender || parsed.student_gender || null,
         topRightScore: parseFraction(parsed.topRightScore || parsed.handwritten_score_top_right),
         totalMarksScore: parseFraction(parsed.totalMarksScore || parsed.total_marks_score),
         confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.95,
@@ -167,6 +178,7 @@ Respond ONLY with valid JSON (no markdown formatting, no code block backticks):
       return {
         studentCode: null,
         studentName: null,
+        studentGender: null,
         topRightScore: null,
         totalMarksScore: null,
         confidence: 0,
@@ -175,14 +187,35 @@ Respond ONLY with valid JSON (no markdown formatting, no code block backticks):
     }
   }
 
-  /**
-   * Convert a score fraction to a percentage (0-100)
-   */
-  scoreToPercent(score: { numerator: number; denominator: number } | null): number | null {
+  scoreToRawScore(
+    score: { numerator: number; denominator: number } | null,
+    expectedDenominator?: number
+  ): number | null {
     if (!score) return null;
     const { numerator, denominator } = score;
-    if (denominator === 100) return Math.round(numerator);
-    if (denominator > 0) return Math.round((numerator / denominator) * 100);
+    if (
+      !Number.isFinite(numerator) ||
+      !Number.isFinite(denominator) ||
+      denominator <= 0 ||
+      (expectedDenominator !== undefined && denominator !== expectedDenominator) ||
+      numerator < 0 ||
+      numerator > denominator
+    ) {
+      return null;
+    }
+    return numerator;
+  }
+
+  selectPreferredScore(
+    topRightScore: { numerator: number; denominator: number } | null,
+    totalMarksScore: { numerator: number; denominator: number } | null
+  ): { score: number; source: 'topRight' | 'totalMarks' } | null {
+    const topRight = this.scoreToRawScore(topRightScore, 100);
+    if (topRight !== null) return { score: topRight, source: 'topRight' };
+
+    const totalMarks = this.scoreToRawScore(totalMarksScore);
+    if (totalMarks !== null) return { score: totalMarks, source: 'totalMarks' };
+
     return null;
   }
 }

@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SharesService } from '../shares/shares.service.js';
 import * as xlsx from 'xlsx';
@@ -18,6 +18,46 @@ export class StudentsService {
       where.created_by = { in: allowedIds };
     }
     return this.prisma.student.findMany({ where, orderBy: { name: 'asc' } });
+  }
+
+  async findClasses(user?: any) {
+    const where: any = {};
+    if (user && user.role !== 'ADMIN') {
+      const allowedIds = await this.sharesService.getCollaboratorIds(user.userId);
+      where.created_by = { in: allowedIds };
+    }
+
+    const classes = await this.prisma.schoolClass.findMany({
+      where,
+      select: { name: true },
+      orderBy: { name: 'asc' }
+    });
+    return classes.map(({ name }) => name);
+  }
+
+  async createClass(name: string, user?: any) {
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    if (!cleanName) {
+      throw new BadRequestException('Class name is required');
+    }
+    if (!user?.userId) {
+      throw new BadRequestException('User is required to create a class');
+    }
+
+    const where: any = { name: cleanName };
+    if (user.role !== 'ADMIN') {
+      const allowedIds = await this.sharesService.getCollaboratorIds(user.userId);
+      where.created_by = { in: allowedIds };
+    }
+
+    const existingClass = await this.prisma.schoolClass.findFirst({ where });
+    if (existingClass) {
+      throw new ConflictException('This class already exists');
+    }
+
+    return this.prisma.schoolClass.create({
+      data: { name: cleanName, created_by: user.userId }
+    });
   }
 
   findOne(id: string) {
@@ -64,10 +104,21 @@ export class StudentsService {
     const cleanNew = newName.trim();
     const studentWhere: any = { class_name: oldName };
     const assessmentWhere: any = { class_name: oldName };
+    const classWhere: any = { name: oldName };
     if (user && user.role !== 'ADMIN') {
       const allowedIds = await this.sharesService.getCollaboratorIds(user.userId);
       studentWhere.created_by = { in: allowedIds };
       assessmentWhere.created_by = { in: allowedIds };
+      classWhere.created_by = { in: allowedIds };
+    }
+
+    if (cleanNew !== oldName) {
+      const existingClass = await this.prisma.schoolClass.findFirst({
+        where: { ...classWhere, name: cleanNew }
+      });
+      if (existingClass) {
+        throw new ConflictException('A class with this name already exists');
+      }
     }
 
     const studentUpdate = await this.prisma.student.updateMany({
@@ -79,6 +130,10 @@ export class StudentsService {
       where: assessmentWhere,
       data: { class_name: cleanNew }
     });
+    await this.prisma.schoolClass.updateMany({
+      where: classWhere,
+      data: { name: cleanNew }
+    });
 
     return { success: true, updatedStudents: studentUpdate.count, new_class_name: cleanNew };
   }
@@ -86,10 +141,12 @@ export class StudentsService {
   async deleteClass(className: string, user?: any) {
     const studentWhere: any = { class_name: className };
     const assessmentWhere: any = { class_name: className };
+    const classWhere: any = { name: className };
     if (user && user.role !== 'ADMIN') {
       const allowedIds = await this.sharesService.getCollaboratorIds(user.userId);
       studentWhere.created_by = { in: allowedIds };
       assessmentWhere.created_by = { in: allowedIds };
+      classWhere.created_by = { in: allowedIds };
     }
 
     const students = await this.prisma.student.findMany({
@@ -123,9 +180,11 @@ export class StudentsService {
         where: studentWhere
       });
 
+      await this.prisma.schoolClass.deleteMany({ where: classWhere });
       return { success: true, deletedStudents: deleteResult.count };
     }
 
+    await this.prisma.schoolClass.deleteMany({ where: classWhere });
     return { success: true, deletedStudents: 0 };
   }
 

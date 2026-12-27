@@ -12,9 +12,8 @@ export class ScansController {
   @UseInterceptors(FileInterceptor('file'))
   async quickMatch(
     @UploadedFile() file: Express.Multer.File,
-    @Body('assessment_id') assessmentId?: string
   ) {
-    return this.scansService.quickMatchPreview(file, assessmentId);
+    return this.scansService.quickMatchPreview(file);
   }
 
   @Post('batch')

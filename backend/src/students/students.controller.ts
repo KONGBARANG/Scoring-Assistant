@@ -13,6 +13,16 @@ export class StudentsController {
     return this.studentsService.findAll(req.user);
   }
 
+  @Get('classes')
+  findClasses(@Request() req: any) {
+    return this.studentsService.findClasses(req.user);
+  }
+
+  @Post('classes')
+  createClass(@Body('name') name: string, @Request() req: any) {
+    return this.studentsService.createClass(name, req.user);
+  }
+
   @Get('lookup/:student_id')
   async lookup(@Param('student_id') studentId: string, @Request() req: any) {
     const student = await this.studentsService.findByCode(studentId, req.user);

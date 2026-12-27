@@ -15,7 +15,7 @@ export interface MatchResult {
   studentCode: string;
   studentName: string | null;
   confidence: number;
-  matchType: 'EXACT_CODE' | 'NORM_CODE' | 'DIGITS_CODE' | 'NAME_EXACT' | 'NAME_FUZZY' | 'NAME_LATIN' | 'NONE';
+  matchType: 'EXACT_CODE' | 'NORM_CODE' | 'NAME_EXACT' | 'NAME_FUZZY' | 'NAME_LATIN' | 'NONE';
   matchedStudent?: any;
   suggestions?: CandidateSuggestion[];
 }
@@ -145,6 +145,39 @@ export class MatchingService {
         }));
     };
 
+    // An exact student ID takes precedence over name-based matches.
+    if (cleanCode && cleanCode !== 'unknown') {
+      for (const s of candidateStudents) {
+        const sCode = this.cleanStr(s.student_code);
+        if (sCode === cleanCode) {
+          return {
+            studentId: s.id,
+            studentCode: s.student_code,
+            studentName: s.name,
+            confidence: 0.99,
+            matchType: 'EXACT_CODE',
+            matchedStudent: s
+          };
+        }
+      }
+    }
+
+    if (cleanDigits) {
+      for (const s of candidateStudents) {
+        const studentDigits = (s.student_code || '').replace(/\D/g, '');
+        if (studentDigits && studentDigits === cleanDigits) {
+          return {
+            studentId: s.id,
+            studentCode: s.student_code,
+            studentName: s.name,
+            confidence: 0.96,
+            matchType: 'NORM_CODE',
+            matchedStudent: s
+          };
+        }
+      }
+    }
+
     // STRATEGY 1: STUDENT NAME MATCH (Khmer & Transliteration)
     if (detectedName) {
       const cleanDetName = this.cleanStr(detectedName);
@@ -251,55 +284,6 @@ export class MatchingService {
               suggestions: buildSuggestions()
             };
           }
-        }
-      }
-    }
-
-    // STRATEGY 2: EXACT / NORMALIZED STUDENT CODE MATCH (fallback when name is unclear)
-    if (cleanCode && cleanCode !== 'unknown') {
-      for (const s of candidateStudents) {
-        const sCode = this.cleanStr(s.student_code);
-        // Only consider exact match or clean match (avoid partial suffix like 150 matching 2024150 if name conflicts)
-        if (sCode === cleanCode) {
-          return {
-            studentId: s.id,
-            studentCode: s.student_code,
-            studentName: s.name,
-            confidence: 0.99,
-            matchType: 'EXACT_CODE',
-            matchedStudent: s
-          };
-        }
-      }
-    }
-
-    // STRATEGY 3: NUMERIC SUFFIX MATCH (stripping year prefix like 2024/2025)
-    // Avoid matching pure year digits (e.g. 2024 should not match Khmer-024)
-    const pureStudentNum = cleanDigits.replace(/^202[0-9]/, '');
-    if (pureStudentNum.length >= 3) {
-      // If studentName was detected, also check that the candidate student loosely matches name to prevent collisions
-      for (const s of candidateStudents) {
-        const sRawDigits = (s.student_code || '').replace(/\D/g, '');
-        const sPureDigits = sRawDigits.replace(/^202[0-9]/, '');
-        if (sPureDigits && (sPureDigits === pureStudentNum || sPureDigits.endsWith(pureStudentNum) || pureStudentNum.endsWith(sPureDigits))) {
-          // Verify name does not drastically conflict
-          if (detectedName) {
-            const simName = this.similarity(detectedName, s.name);
-            const simKhmer = s.khmer_name ? this.similarity(detectedName, s.khmer_name) : 0;
-            // If another candidate in candidateStudents matches detectedName directly, don't use this numeric match!
-            const nameBetter = candidateStudents.some(cs => cs.id !== s.id && (this.similarity(detectedName, cs.name) >= 0.75 || (cs.khmer_name && this.similarity(detectedName, cs.khmer_name) >= 0.75)));
-            if (nameBetter) continue;
-          }
-
-          return {
-            studentId: s.id,
-            studentCode: s.student_code,
-            studentName: s.name,
-            confidence: 0.91,
-            matchType: 'DIGITS_CODE',
-            matchedStudent: s,
-            suggestions: buildSuggestions()
-          };
         }
       }
     }

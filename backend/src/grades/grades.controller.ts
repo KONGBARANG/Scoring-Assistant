@@ -1,4 +1,4 @@
-import { Controller, Get, Patch, Param, Body, UseGuards, Res, Query, Request } from '@nestjs/common';
+import { Controller, Get, Patch, Delete, Param, Body, UseGuards, Res, Query, Request } from '@nestjs/common';
 import { GradesService } from './grades.service.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import type { Response } from 'express';
@@ -15,6 +15,11 @@ export class GradesController {
     @Request() req: any
   ) {
     return this.gradesService.updateGrade(id, score, req.user.userId);
+  }
+
+  @Delete(':id')
+  deleteGrade(@Param('id') id: string, @Request() req: any) {
+    return this.gradesService.deleteGrade(id, req.user);
   }
 
   @Get('export')

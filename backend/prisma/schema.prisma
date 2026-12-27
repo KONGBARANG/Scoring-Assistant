@@ -42,6 +42,15 @@ model Student {
   Grades        Grade[]
 }
 
+model SchoolClass {
+  id         String   @id @default(uuid())
+  name       String
+  created_by String
+  created_at DateTime @default(now())
+
+  @@unique([created_by, name])
+}
+
 model Subject {
   id   String @id @default(uuid())
   name String
@@ -60,9 +69,10 @@ model Assessment {
   exam_date     DateTime
   created_by    String
 
-  Subject     Subject     @relation(fields: [subject_id], references: [id])
-  ScanBatches ScanBatch[]
-  Grades      Grade[]
+  Subject       Subject        @relation(fields: [subject_id], references: [id])
+  ScanBatches   ScanBatch[]
+  ScannedPapers ScannedPaper[] @relation("PaperAssessment")
+  Grades        Grade[]
 }
 
 model ScanBatch {
@@ -79,26 +89,33 @@ model ScanBatch {
 }
 
 model ScannedPaper {
-  id         String   @id @default(uuid())
-  batch_id   String
-  file_url   String
-  student_id String?
-  status     String   @default("PENDING")
-  created_at DateTime @default(now())
+  id            String   @id @default(uuid())
+  batch_id      String
+  assessment_id String?
+  file_url      String
+  student_id    String?
+  status        String   @default("PENDING")
+  created_at    DateTime @default(now())
 
   ScanBatch         ScanBatch          @relation(fields: [batch_id], references: [id])
+  Assessment        Assessment?        @relation("PaperAssessment", fields: [assessment_id], references: [id], onDelete: SetNull)
   Student           Student?           @relation(fields: [student_id], references: [id])
   RecognizedResults RecognizedResult[]
+
+  @@index([assessment_id])
 }
 
 model RecognizedResult {
-  id                    String @id @default(uuid())
+  id                    String  @id @default(uuid())
   paper_id              String
   detected_student_code String?
+  detected_student_name String?
+  detected_gender       String?
+  match_type            String?
   detected_score        Float?
   confidence            Float?
   raw_text              String?
-  status                String @default("PENDING")
+  status                String  @default("PENDING")
 
   ScannedPaper ScannedPaper @relation(fields: [paper_id], references: [id])
 }

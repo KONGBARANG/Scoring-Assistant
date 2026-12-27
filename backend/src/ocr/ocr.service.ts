@@ -59,7 +59,8 @@ export class OcrService {
 
       let detectedCode = 'UNKNOWN';
       let detectedName: string | null = null;
-      let detectedScore = 0;
+      let detectedGender: string | null = null;
+      let detectedScore: number | null = null;
       let scoreConfidence = 0.5;
       let rawText = '';
 
@@ -76,17 +77,20 @@ export class OcrService {
           if (geminiResult.studentName) {
             detectedName = geminiResult.studentName;
           }
+          if (geminiResult.studentGender) {
+            detectedGender = geminiResult.studentGender;
+          }
 
-          // Prioritize Total Marks score, then top-right score
-          const totalMarksPct = this.geminiOcrService.scoreToPercent(geminiResult.totalMarksScore);
-          const topRightPct = this.geminiOcrService.scoreToPercent(geminiResult.topRightScore);
-
-          if (totalMarksPct !== null && totalMarksPct >= 0 && totalMarksPct <= 100) {
-            detectedScore = totalMarksPct;
-            scoreConfidence = Math.max(geminiResult.confidence, 0.95);
-          } else if (topRightPct !== null && topRightPct >= 0 && topRightPct <= 100) {
-            detectedScore = topRightPct;
-            scoreConfidence = Math.max(geminiResult.confidence, 0.92);
+          const selectedScore = this.geminiOcrService.selectPreferredScore(
+            geminiResult.topRightScore,
+            geminiResult.totalMarksScore
+          );
+          if (selectedScore !== null) {
+            detectedScore = selectedScore.score;
+            scoreConfidence = Math.max(
+              geminiResult.confidence,
+              selectedScore.source === 'topRight' ? 0.92 : 0.95
+            );
           }
           console.log(`[OCR ${paperId}] Gemini Vision parsed:`, { detectedCode, detectedName, detectedScore, scoreConfidence });
         } catch (geminiErr) {
@@ -94,8 +98,8 @@ export class OcrService {
         }
       }
 
-      // 3. Fallback to Tesseract if Code or Score not resolved
-      if (detectedScore === 0 || detectedCode === 'UNKNOWN') {
+      // 3. Fallback to Tesseract for unresolved identity or score fields
+      if (detectedScore === null || detectedCode === 'UNKNOWN' || !detectedName || !detectedGender) {
         const { data: { text } } = await Tesseract.recognize(
           imageBuffer,
           'eng+khm',
@@ -104,6 +108,11 @@ export class OcrService {
 
         if (!rawText) rawText = text;
         console.log(`[OCR TEXT for ${paperId}]:\n`, text.slice(0, 400));
+
+        if (!detectedGender) {
+          const genderMatch = text.match(/(?:Gender|Sex|ភេទ)\s*[:：.-]*\s*(female|male|f|m|ស្រី|ប្រុស|ស|ប)(?![A-Za-z])/i);
+          if (genderMatch) detectedGender = genderMatch[1];
+        }
 
         if (detectedCode === 'UNKNOWN') {
           const ducMatch = text.match(/DUC[\s._-]*([A-Z0-9-]+)/i);
@@ -140,27 +149,16 @@ export class OcrService {
           }
         }
 
-        if (detectedScore === 0) {
-          const totalMarksMatch = text.match(/Total\s*Marks\s*[:.-]*\s*([0-9.]+)\s*[/|]\s*60/i);
-          const outOf100Match = text.match(/([0-9.]+)\s*[/|]\s*100/i);
-
-          if (totalMarksMatch) {
-            const rawMarks = parseFloat(totalMarksMatch[1]);
-            if (!isNaN(rawMarks) && rawMarks >= 0 && rawMarks <= 60) {
-              detectedScore = Math.round((rawMarks / 60) * 100);
-              scoreConfidence = 0.95;
-            }
-          } else if (outOf100Match) {
-            const raw100 = parseFloat(outOf100Match[1]);
-            if (!isNaN(raw100) && raw100 >= 0 && raw100 <= 100) {
-              detectedScore = Math.round(raw100);
-              scoreConfidence = 0.92;
-            }
+        if (detectedScore === null) {
+          const recognizedScore = this.extractScoreFromText(text);
+          if (recognizedScore !== null) {
+            detectedScore = recognizedScore;
+            scoreConfidence = 0.92;
           }
         }
 
         // Color isolation fallback
-        if (detectedScore === 0) {
+        if (detectedScore === null) {
           try {
             const image = await Jimp.read(imageBuffer);
             image.scan(0, 0, image.bitmap.width, image.bitmap.height, function(this: any, x, y, idx) {
@@ -182,13 +180,10 @@ export class OcrService {
             await image.write(tmpPath as `${string}.${string}`);
             
             const { data: scoreData } = await Tesseract.recognize(tmpPath, 'eng');
-            const numbers = scoreData.text.match(/\d+/g);
-            if (numbers && numbers.length > 0) {
-              const validScores = numbers.map(n => parseInt(n, 10)).filter(n => n <= 100 && n >= 5);
-              if (validScores.length > 0) {
-                detectedScore = validScores[validScores.length - 1];
-                scoreConfidence = 0.88;
-              }
+            const recognizedScore = this.extractScoreFromText(scoreData.text);
+            if (recognizedScore !== null) {
+              detectedScore = recognizedScore;
+              scoreConfidence = 0.88;
             }
           } catch (err) {
             console.error("Error isolating red score:", err);
@@ -197,28 +192,60 @@ export class OcrService {
       }
 
       // 4. Intelligent Multi-Tier Student Matching
-      const assessmentClass = paper.ScanBatch?.Assessment?.class_name;
       const matchResult = await this.matchingService.matchStudent(
         detectedCode, 
-        detectedName, 
-        assessmentClass
+        detectedName
       );
 
       const studentId = matchResult.studentId;
-      const finalCode = matchResult.studentCode || detectedCode;
+      const matchedStudent = matchResult.matchedStudent;
+      const exactIdMatch = matchResult.matchType === 'EXACT_CODE' || matchResult.matchType === 'NORM_CODE';
+      const nameMismatch = Boolean(
+        detectedName &&
+        matchedStudent &&
+        !this.namesMatchStudent(detectedName, matchedStudent)
+      );
+      const genderMismatch = Boolean(
+        detectedGender &&
+        matchedStudent?.gender &&
+        this.normalizeGender(detectedGender) &&
+        this.normalizeGender(matchedStudent.gender) &&
+        this.normalizeGender(detectedGender) !== this.normalizeGender(matchedStudent.gender)
+      );
+      const sourceAssessment = paper.ScanBatch?.Assessment;
       const overallConfidence = Math.min(
         Math.max(matchResult.confidence, scoreConfidence), 
         0.99
       );
 
+      let routedAssessmentId: string | null = null;
+      if (
+        exactIdMatch &&
+        matchedStudent?.class_name &&
+        sourceAssessment &&
+        this.normalizeClassName(matchedStudent.class_name) !== this.normalizeClassName(sourceAssessment.class_name)
+      ) {
+        const routedAssessment = await this.getOrCreateClassAssessment(
+          sourceAssessment,
+          matchedStudent.class_name,
+          paper.ScanBatch.created_by
+        );
+        routedAssessmentId = routedAssessment.id;
+      }
+
       await this.prisma.recognizedResult.create({
         data: {
           paper_id: paperId,
-          detected_student_code: finalCode,
+          detected_student_code: detectedCode === 'UNKNOWN' ? null : detectedCode,
+          detected_student_name: detectedName,
+          detected_gender: detectedGender,
+          match_type: matchResult.matchType,
           detected_score: detectedScore,
           confidence: overallConfidence,
           raw_text: rawText,
-          status: overallConfidence >= 0.75 && studentId ? 'CONFIDENT' : 'NEEDS_REVIEW'
+          status: exactIdMatch && overallConfidence >= 0.75 && studentId && !nameMismatch && !genderMismatch
+            ? 'CONFIDENT'
+            : 'NEEDS_REVIEW'
         }
       });
 
@@ -227,6 +254,7 @@ export class OcrService {
         data: {
           status: 'PROCESSED',
           student_id: studentId,
+          assessment_id: routedAssessmentId,
         }
       });
     } catch (e) {
@@ -236,6 +264,76 @@ export class OcrService {
         data: { status: 'FAILED' }
       });
     }
+  }
+
+  private extractScoreFromText(text: string): number | null {
+    const outOf100Match = text.match(/([0-9]+(?:\.[0-9]+)?)\s*[/|\\]\s*100(?!\d)/i);
+    if (outOf100Match) {
+      const score = parseFloat(outOf100Match[1]);
+      if (Number.isFinite(score) && score >= 0 && score <= 100) return score;
+    }
+
+    const outOf60Match = text.match(/([0-9]+(?:\.[0-9]+)?)\s*[/|\\]\s*60(?!\d)/i);
+    if (outOf60Match) {
+      const score = parseFloat(outOf60Match[1]);
+      if (Number.isFinite(score) && score >= 0 && score <= 60) return score;
+    }
+
+    return null;
+  }
+
+  private normalizeName(value: string): string {
+    return value.normalize('NFKC').toLowerCase()
+      .replace(/[\s\-_.:,]/g, '')
+      .replace(/\u{200B}|\u{200C}|\u{200D}/gu, '');
+  }
+
+  private normalizeClassName(value: string): string {
+    return value.trim().toLowerCase().replace(/[\s_-]/g, '');
+  }
+
+  private namesMatchStudent(detectedName: string, student: { name?: string; khmer_name?: string | null }): boolean {
+    const detected = this.normalizeName(detectedName);
+    return [student.name, student.khmer_name]
+      .filter((name): name is string => Boolean(name))
+      .some(name => this.normalizeName(name) === detected);
+  }
+
+  private normalizeGender(value: string): string | null {
+    const gender = value.trim().toLowerCase();
+    if (['m', 'male', 'ប្រុស', 'ប'].includes(gender)) return 'M';
+    if (['f', 'female', 'ស្រី', 'ស'].includes(gender)) return 'F';
+    return null;
+  }
+
+  private async getOrCreateClassAssessment(source: any, className: string, createdBy: string) {
+    const sourcePrefix = `${source.class_name} -`;
+    const title = source.name.toLowerCase().startsWith(sourcePrefix.toLowerCase())
+      ? source.name.slice(sourcePrefix.length).trim()
+      : source.name;
+    const name = `${className} - ${title || source.name}`;
+
+    const existing = await this.prisma.assessment.findFirst({
+      where: {
+        name,
+        class_name: className,
+        subject_id: source.subject_id,
+        created_by: createdBy,
+      },
+    });
+    if (existing) return existing;
+
+    return this.prisma.assessment.create({
+      data: {
+        name,
+        class_name: className,
+        subject_id: source.subject_id,
+        max_score: source.max_score,
+        passing_score: source.passing_score,
+        exam_date: source.exam_date,
+        created_by: createdBy,
+      },
+    });
   }
 
   async processBatch(batchId: string) {
@@ -265,7 +363,7 @@ export class OcrService {
     });
   }
 
-  async quickScanPreview(filePath: string, assessmentClass?: string) {
+  async quickScanPreview(filePath: string) {
     try {
       let imageBuffer = await sharp(filePath).rotate().toBuffer();
       const meta = await sharp(imageBuffer).metadata();
@@ -318,7 +416,7 @@ export class OcrService {
         }
       }
 
-      const matchResult = await this.matchingService.matchStudent(detectedCode, detectedName, assessmentClass);
+      const matchResult = await this.matchingService.matchStudent(detectedCode, detectedName);
       return {
         success: true,
         detectedCode,

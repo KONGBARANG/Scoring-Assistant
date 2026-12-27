@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SharesService } from '../shares/shares.service.js';
-import * as ExcelJS from 'exceljs';
+import ExcelJS from 'exceljs';
 
 @Injectable()
 export class GradesService {
@@ -72,6 +72,31 @@ export class GradesService {
     });
 
     return updated;
+  }
+
+  async deleteGrade(gradeId: string, user: any) {
+    const allowedIds = user.role === 'ADMIN'
+      ? undefined
+      : await this.sharesService.getCollaboratorIds(user.userId);
+
+    return this.prisma.$transaction(async transaction => {
+      const grade = await transaction.grade.findFirst({
+        where: {
+          id: gradeId,
+          ...(allowedIds ? { Assessment: { created_by: { in: allowedIds } } } : {})
+        },
+        select: { id: true }
+      });
+
+      if (!grade) {
+        throw new NotFoundException('Grade not found');
+      }
+
+      await transaction.verificationLog.deleteMany({ where: { grade_id: gradeId } });
+      await transaction.grade.delete({ where: { id: gradeId } });
+
+      return { success: true };
+    });
   }
 
   async exportGrades(className?: string, examType?: string, user?: any) {

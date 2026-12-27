@@ -12,19 +12,29 @@ export class VerificationService {
   async approveResult(resultId: string, userId: string, finalScore?: number, finalStudentCode?: string) {
     const result = await this.prisma.recognizedResult.findUnique({
       where: { id: resultId },
-      include: { ScannedPaper: { include: { ScanBatch: { include: { Assessment: true } } } } }
+      include: {
+        ScannedPaper: {
+          include: {
+            Student: true,
+            Assessment: true,
+            ScanBatch: { include: { Assessment: true } },
+          },
+        },
+      }
     });
 
     if (!result) throw new NotFoundException('Result not found');
 
     const score = finalScore ?? result.detected_score;
-    const studentCode = finalStudentCode ?? result.detected_student_code;
+    const studentCode = finalStudentCode
+      ?? result.ScannedPaper.Student?.student_code
+      ?? result.detected_student_code;
 
     if (score === null || !studentCode) {
       throw new BadRequestException('Score and Student Code must be provided for approval');
     }
 
-    const assessment = result.ScannedPaper.ScanBatch.Assessment;
+    const assessment = result.ScannedPaper.Assessment || result.ScannedPaper.ScanBatch.Assessment;
     if (score > assessment.max_score) {
       throw new BadRequestException(`Score cannot exceed maximum score of ${assessment.max_score}`);
     }
@@ -40,6 +50,11 @@ export class VerificationService {
       }
     });
     if (!student) throw new NotFoundException(`Student '${studentCode}' not found in database roster`);
+    if (this.normalizeClassName(student.class_name) !== this.normalizeClassName(assessment.class_name)) {
+      throw new BadRequestException(
+        `Student belongs to class ${student.class_name}, but this assessment is for ${assessment.class_name}`
+      );
+    }
 
     // Duplicate check: does the student already have a grade for this assessment?
     const existingGrade = await this.prisma.grade.findFirst({
@@ -133,36 +148,29 @@ export class VerificationService {
     const where: any = {
       status: { in: ['PENDING', 'NEEDS_REVIEW', 'CONFIDENT'] }
     };
+    const paperFilters: any[] = [];
 
     if (user && user.role !== 'ADMIN') {
       const allowedIds = await this.sharesService.getCollaboratorIds(user.userId);
-      where.ScannedPaper = {
-        ScanBatch: { created_by: { in: allowedIds } }
-      };
+      paperFilters.push({ ScanBatch: { created_by: { in: allowedIds } } });
     }
 
-    if (className && className !== 'ALL') {
-      where.ScannedPaper = {
-        ...(where.ScannedPaper || {}),
-        ScanBatch: {
-          ...(where.ScannedPaper?.ScanBatch || {}),
-          Assessment: { class_name: className }
-        }
-      };
-    }
-
+    const assessmentFilter: any = {};
+    if (className && className !== 'ALL') assessmentFilter.class_name = className;
     if (examType && examType !== 'ALL') {
-      where.ScannedPaper = {
-        ...(where.ScannedPaper || {}),
-        ScanBatch: {
-          ...(where.ScannedPaper?.ScanBatch || {}),
-          Assessment: {
-            ...(where.ScannedPaper?.ScanBatch?.Assessment || {}),
-            name: { contains: examType, mode: 'insensitive' }
-          }
-        }
-      };
+      assessmentFilter.name = { contains: examType, mode: 'insensitive' };
     }
+    if (Object.keys(assessmentFilter).length > 0) {
+      paperFilters.push({
+        OR: [
+          { Assessment: assessmentFilter },
+          { Assessment: null, ScanBatch: { Assessment: assessmentFilter } },
+        ],
+      });
+    }
+
+    if (paperFilters.length === 1) where.ScannedPaper = paperFilters[0];
+    if (paperFilters.length > 1) where.ScannedPaper = { AND: paperFilters };
 
     const results = await this.prisma.recognizedResult.findMany({
       where,
@@ -170,6 +178,7 @@ export class VerificationService {
         ScannedPaper: { 
           include: { 
             Student: true,
+            Assessment: true,
             ScanBatch: { include: { Assessment: true } } 
           } 
         }
@@ -180,7 +189,7 @@ export class VerificationService {
     // Compute dynamic validation warnings for each result
     return Promise.all(results.map(async (result) => {
       const warnings: string[] = [];
-      const assessment = result.ScannedPaper.ScanBatch.Assessment;
+      const assessment = result.ScannedPaper.Assessment || result.ScannedPaper.ScanBatch.Assessment;
       const student = result.ScannedPaper.Student;
 
       // 1. Low Confidence
@@ -196,15 +205,34 @@ export class VerificationService {
         warnings.push('INVALID_ID');
       } else {
         // 4. Wrong Class Detection
-        if (student.class_name !== assessment.class_name) {
+        if (this.normalizeClassName(student.class_name) !== this.normalizeClassName(assessment.class_name)) {
           warnings.push('WRONG_CLASS');
+        }
+        if (result.match_type !== 'EXACT_CODE' && result.match_type !== 'NORM_CODE') {
+          warnings.push('ID_NOT_EXACT');
+        }
+        if (
+          result.detected_student_name &&
+          !this.namesMatchStudent(result.detected_student_name, student.name, student.khmer_name)
+        ) {
+          warnings.push('NAME_MISMATCH');
+        }
+        const detectedGender = result.detected_gender
+          ? this.normalizeGender(result.detected_gender)
+          : null;
+        const rosterGender = student.gender ? this.normalizeGender(student.gender) : null;
+        if (detectedGender && rosterGender && detectedGender !== rosterGender) {
+          warnings.push('GENDER_MISMATCH');
         }
 
         // 5. Duplicate Detection (another paper by same student in same assessment)
         const duplicates = await this.prisma.scannedPaper.count({
           where: {
             student_id: student.id,
-            ScanBatch: { assessment_id: assessment.id },
+            OR: [
+              { assessment_id: assessment.id },
+              { assessment_id: null, ScanBatch: { assessment_id: assessment.id } },
+            ],
             id: { not: result.ScannedPaper.id }
           }
         });
@@ -222,5 +250,29 @@ export class VerificationService {
         warnings
       };
     }));
+  }
+
+  private normalizeName(value: string): string {
+    return value.normalize('NFKC').toLowerCase()
+      .replace(/[\s\-_.:,]/g, '')
+      .replace(/\u{200B}|\u{200C}|\u{200D}/gu, '');
+  }
+
+  private normalizeClassName(value: string): string {
+    return value.trim().toLowerCase().replace(/[\s_-]/g, '');
+  }
+
+  private namesMatchStudent(detectedName: string, name: string, khmerName: string | null): boolean {
+    const detected = this.normalizeName(detectedName);
+    return [name, khmerName]
+      .filter((candidate): candidate is string => Boolean(candidate))
+      .some(candidate => this.normalizeName(candidate) === detected);
+  }
+
+  private normalizeGender(value: string): string | null {
+    const gender = value.trim().toLowerCase();
+    if (['m', 'male', 'ប្រុស', 'ប'].includes(gender)) return 'M';
+    if (['f', 'female', 'ស្រី', 'ស'].includes(gender)) return 'F';
+    return null;
   }
 }
